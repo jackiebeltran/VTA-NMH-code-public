@@ -1,0 +1,139 @@
+---
+title: "interaction_testing"
+author: "Jackie Beltrán"
+date: "2026-02-24"
+output: html_document
+editor_options: 
+  chunk_output_type: console
+---
+
+# libraries
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+
+require(ggplot2)
+require(tidyr)
+require(dplyr)
+require(ggpubr)
+require(data.table)
+require(tidyr)
+require(patchwork)
+require(Hmisc)
+require(lme4)
+library(lmerTest)
+library(emmeans)
+```
+
+# Data
+```{r load data}
+getwd()
+setwd('/Users/jackiebeltran/Documents/GitHub/RP_Learning/1_scripts/imaging/')
+
+glm_2 <- read.csv('../../../../RL/data/roi/glm_2_roi.csv') # roi extraction for each subj
+
+covs <- read.csv('../../../../RL/data/K01_tracking_covs.csv')
+
+assess <- read.csv('../../../../RL/data/K01_tracking_covs.csv')
+
+```
+
+# Preproc
+
+```{r roi df in long format}
+df_long <- glm_2 %>%
+  pivot_longer(
+    cols = c(fb_gain_rpe, fb_loss_rpe),
+    names_to = "Valence",
+    values_to = "beta_weight"
+  ) %>%
+mutate(
+  Trial = case_when(
+    Valence == "fb_gain_rpe" ~ "Gain",
+    Valence == "fb_loss_rpe" ~ "Loss"
+  )
+)
+```
+
+# interaction test
+
+null model: no valence specific effect across groups
+alternative model: there is a valence specific effect across groups
+
+```{r BLA}
+
+bla <- df_long %>% filter(roi == "LB_amyg")
+
+# interaction
+model_full <- lmer(
+  beta_weight ~ group * Trial + (1 | subj_ID),
+  data = bla, REML = F
+)
+
+summary(model_full) 
+
+# null
+model_null <- lmer(
+  beta_weight ~ group + Trial + (1 | subj_ID),
+  data = bla, REML = F
+)
+
+summary(model_null) 
+
+## extract BIC
+BIC_full <- BIC(model_full)
+BIC_null <- BIC(model_null) # smaller BIC
+
+# Convert BIC to Bayes factor
+# Bayes factor (BF_10) is the evidence for the interaction 
+# BF_01 is evidence for no interaction (null)
+
+BF_10 <- exp((BIC_null - BIC_full)/2)
+BF_01 <- 1 / BF_10 
+
+print(BF_10)
+
+print(BF_01) 
+
+# testing for group differences
+emmeans(model_full, pairwise ~ group | Trial)
+
+```
+
+
+```{r NAc}
+nac <- df_long %>% filter(roi == "rl_accumbens")
+
+# interaction
+model_full <- lmer(
+  beta_weight ~ group * Valence + (1 | subj_ID),
+  data = nac, REML = F
+)
+
+summary(model_full) 
+
+# null
+model_null <- lmer(
+  beta_weight ~ group + Valence + (1 | subj_ID),
+  data = nac, REML = F
+)
+
+summary(model_null)
+
+## extract BIC
+BIC_full <- BIC(model_full)
+BIC_null <- BIC(model_null) # smaller BIC
+
+# convert BIC to Bayes factor
+# Bayes factor (BF_10) is the evidence for the interaction 
+# BF_01 is evidence for no interaction (null)
+
+BF_10 <- exp((BIC_null - BIC_full)/2)
+BF_01 <- 1 / BF_10 
+
+print(BF_10)
+print(BF_01)
+
+# testing for group differences 
+emmeans(model_full, pairwise ~ group | Valence)
+
+```

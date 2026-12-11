@@ -1,0 +1,557 @@
+---
+title: "model1_roi_analysis"
+author: "Jackie Beltrán"
+date: "2024-05-02"
+output: html_document
+editor_options: 
+  chunk_output_type: console
+---
+This notebook is for analyzing data using GLM1, full RPE.
+
+# libraries
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+
+require(ggplot2)
+require(tidyr)
+require(dplyr)
+require(ggpubr)
+require(data.table)
+require(tidyr)
+require(patchwork)
+require(Hmisc)
+require(lme4)
+library(RVAideMemoire)
+```
+
+# Data
+```{r load data}
+
+roi <- read.csv('../../../../RL/data/roi/glm_1_roi.csv') # roi extraction for each subj
+covs <- read.csv('../../../../RL/data/K01_tracking_covs.csv')
+
+assess <- read.csv('../../../../RL/data/K01_tracking_covs.csv')
+
+```
+
+
+# Functions
+```{r ttest - HC & MDD}
+
+roi_analysis <- function(df, roi, contrast, group_col) {
+  
+  # subset the dataframe for the ROI and contrast of interest
+  
+  df_sub = df[df$roi == roi, c(group_col, contrast)]
+  print("df was subset...")
+  
+  roi_summary <- df_sub %>%
+  group_by(!!rlang::sym(group_col)) %>%
+    get_summary_stats(!!rlang::sym(contrast), type = "mean_sd")
+  print("generated summary...")
+  
+  HC_normalcy_test <-
+    with(df_sub, shapiro.test(df_sub[[contrast]][group == "HC"]))
+  
+  qq_plot <- ggqqplot(df_sub[df_sub[[group_col]] == "HC", ][[contrast]],
+                      ylab = paste(contrast))
+  print(qq_plot)
+
+  
+  MDD_normalcy_test <-
+    with(df_sub, shapiro.test(df_sub[[contrast]][group == "MDD"]))
+  print("conducted normalcy test...")
+  
+  qq_plot <- ggqqplot(df_sub[df_sub[[group_col]] == "MDD", ][[contrast]],
+                      ylab = paste(contrast))
+  print(qq_plot)
+  
+  res.ftest <-
+    var.test(df_sub[[contrast]] ~ df_sub[[group_col]])
+
+  res_ttest <-
+    t.test(df_sub[[contrast]] ~ df_sub[[group_col]])
+  
+  if (HC_normalcy_test$p.value < 0.05 |
+      MDD_normalcy_test$p.value < 0.05 |
+      res.ftest$p.value < 0.05) { 
+    print("Conducting non-parametric test...")
+    
+    wilcox_result <-
+      wilcox.test(df_sub[[contrast]] ~ df_sub[[group_col]])
+    t_test_result <- NULL
+  } else {
+    print("Conducting t-test...")
+    wilcox_result <- NULL
+    t_test_result <- t.test(df_sub[[contrast]] ~ df_sub[[group_col]], var.equal = F)
+  }
+
+  results <- list(
+    summary_stats = roi_summary,
+    HC_normalcy_test = HC_normalcy_test,
+    MDD_normalcy_test = MDD_normalcy_test,
+    var_test_result = res.ftest,
+    wilcox_result = wilcox_result,
+    t_test_result = t_test_result
+  )
+
+  return(results)
+}
+
+```
+
+```{r boxplot}
+create_roiboxplot <- function(data, region) {
+  
+  # Subset data for the specific region
+  subset_data <- data %>% filter(roi == region)
+  
+  # Create the boxplot
+  ggboxplot(subset_data, x = "group", y = "feedback_full_rpe", fill = "group", 
+            add = "jitter", add.params = list(size = 3)) +
+    scale_fill_manual(values = c('#999999', 'deepskyblue')) +
+    labs(x = "", y = "General RPE Signal", title = paste(region)) +
+    theme_classic() +
+    theme(
+      title = element_text(size = 22),
+      axis.text = element_text(size = 20),
+      axis.title = element_text(size = 20),
+      axis.ticks = element_line(size = 1.5),
+      legend.title = element_blank(),
+      legend.position = "",
+    )
+}
+```
+
+```{r relationship to clinical measures by subgroup}
+ca_analysis <- function(df, my_roi, contrast, scale, group_col) {
+  
+  # subset the dataframe for the ROI and contrast of interest
+  
+  df_sub = df[df$roi == my_roi,c(group_col, contrast, scale)]
+  
+  HC_normalcy_contrast_test <-
+    with(df_sub, shapiro.test(df_sub[[contrast]][group == "HC"]))
+  # check qq plot
+  qq_plot <- ggqqplot(df_sub[df_sub[[group_col]] == "HC", ][[contrast]], 
+                      ylab = paste(my_roi))
+  print(qq_plot)
+
+  HC_normalcy_scale_test <- with(df_sub, shapiro.test(df_sub[[scale]][group == "HC"]))
+  # check qq plot
+  qq_plot <- ggqqplot(df_sub[df_sub[[group_col]] == "HC", ][[scale]], 
+                      ylab = paste(my_roi))
+  print(qq_plot)
+  
+  MDD_normalcy_contrast_test <-
+    with(df_sub, shapiro.test(df_sub[[contrast]][group == "MDD"]))
+  # check qq plot
+  qq_plot <- ggqqplot(df_sub[df_sub[[group_col]] == "MDD", ][[contrast]], 
+                      ylab = paste(my_roi))
+  print(qq_plot)
+  
+  MDD_normalcy_scale_test <- with(df_sub, shapiro.test(df_sub[[scale]][group == "MDD"]))
+  # check qq plot
+  qq_plot <- ggqqplot(df_sub[df_sub[[group_col]] == "MDD", ][[scale]], 
+                      ylab = paste(my_roi))
+  print(qq_plot)
+  
+  if (HC_normalcy_contrast_test$p.value < 0.05 |
+      HC_normalcy_scale_test$p.value < 0.05) {
+    print("Conducting non-parametric test...")
+    hc_spearman_result <-
+      cor.test(df_sub[[contrast]][df_sub[[group_col]] == "HC"],
+               df_sub[[scale]][df_sub[[group_col]] == "HC"], method = "spearman")
+    hc_pearson_result <- NULL
+    
+  } else {
+    print("Conducting pearson correlation test...")
+    hc_spearman_result <- NULL
+    hc_pearson_result <-
+      cor.test(df_sub[[contrast]][df_sub[[group_col]] == "HC"],
+               df_sub[[scale]][df_sub[[group_col]] == "HC"], 
+               method = "pearson")
+  }
+  
+  if (MDD_normalcy_contrast_test$p.value < 0.05 |
+    MDD_normalcy_scale_test$p.value < 0.05) {
+    print("Conducting non-parametric test...")
+    
+    mdd_spearman_result <-
+      cor.test(df_sub[[contrast]][df_sub[[group_col]] == "MDD"],
+               df_sub[[scale]][df_sub[[group_col]] == "MDD"], 
+               method = "spearman")
+    mdd_pearson_result <- NULL
+  } else {
+    print("Conducting pearson correlation test...")
+    mdd_spearman_result <- NULL
+    mdd_pearson_result <-
+      cor.test(df_sub[[contrast]][df_sub[[group_col]] == "MDD"],
+               df_sub[[scale]][df_sub[[group_col]] == "MDD"], 
+               method = "pearson")
+  }
+  
+  corr_plot <- ggscatter(df_sub, x = scale, y = contrast, 
+        color = "group", facet.by = "group",
+        add = "reg.line", conf.int = TRUE, 
+        cor.coef = TRUE, cor.method = "pearson",
+        palette = c('#a1c9f4','peachpuff'),
+        xlab = paste(scale), ylab = paste(contrast), 
+        title = paste(my_roi))
+
+
+  results <- list(
+    HC_normalcy_contrast_test = HC_normalcy_contrast_test,
+    HC_normalcy_scale_test = HC_normalcy_scale_test,
+    MDD_normalcy_contrast_test = MDD_normalcy_contrast_test,
+    MDD_normalcy_scale_test = MDD_normalcy_scale_test,
+    hc_spearman_result = hc_spearman_result,
+    hc_pearson_result = hc_pearson_result,
+    mdd_spearman_result = mdd_spearman_result,
+    mdd_pearson_result = mdd_pearson_result, 
+    plot = corr_plot
+  )
+
+  return(results)
+}
+
+```
+
+```{r relationship to clinical measures}
+ca_all_analysis <- function(df, my_roi, contrast, scale, group_col) {
+  
+  # subset the dataframe for the ROI and contrast of interest
+  
+  df_sub = df[df$roi == my_roi,c(group_col, contrast, scale)]
+  
+  normalcy_contrast_test <-
+    with(df_sub, shapiro.test(df_sub[[contrast]]))
+  
+  # check qq plot
+  qq_plot <- ggqqplot(df_sub[[contrast]], ylab = paste(contrast))
+  print(qq_plot)
+
+  normalcy_scale_test <- with(df_sub, shapiro.test(df_sub[[scale]]))
+  
+  # check qq plot
+  qq_plot <- ggqqplot(df_sub[[scale]], ylab = paste(scale))
+  print(qq_plot)
+ 
+  if (normalcy_contrast_test$p.value < 0.05 |
+      normalcy_scale_test$p.value < 0.05) {
+    print("Conducting non-parametric test...")
+    spearman_result <-cor.test(df_sub[[contrast]], df_sub[[scale]], method = "spearman")
+    pearson_result <- NULL
+    
+  } else {
+    print("Conducting pearson correlation test...")
+    spearman_result <- NULL
+    pearson_result <- cor.test(df_sub[[contrast]], df_sub[[scale]], method = "pearson")
+  }
+  
+  corr_plot <- ggscatter(df_sub, x = scale, y = contrast, 
+        add = "reg.line", conf.int = TRUE, color = "group",
+        cor.coef = TRUE, cor.method = "pearson",
+        palette = c('#a1c9f4','peachpuff'),
+        xlab = paste(scale), ylab = paste(contrast), 
+        title = paste(my_roi))
+
+
+  results <- list(
+    normalcy_contrast_test = normalcy_contrast_test,
+    normalcy_scale_test = normalcy_scale_test,
+    spearman_result = spearman_result,
+    pearson_result = pearson_result,
+    plot = corr_plot
+  )
+
+  return(results)
+}
+
+```
+
+
+# preproc
+```{r covariates}
+covs <- covs %>% dplyr::select('K01_SUBID', 'SUB_gender', 'SUB_Age', 'Medication',
+                               'Race', 'Ethnicity')
+
+# rename column
+names(covs)[names(covs) == "K01_SUBID"] <- "subj_ID"
+covs$subj_ID <- as.factor(covs$subj_ID)
+
+# merge rois with covariates
+df_covs <- merge(roi, covs)
+length(unique(df_covs$subj_ID)) 
+
+# set covs as factors
+df_covs$SUB_gender <- as.factor(df_covs$SUB_gender)
+df_covs$Medication <- as.factor(df_covs$Medication) # 0 = None
+df_covs$subj_ID <- as.factor(df_covs$subj_ID)
+df_covs$group<- as.factor(df_covs$group)
+df_covs$roi <- as.factor(df_covs$roi)
+```
+
+```{r assessments}
+assess <- assess %>% dplyr::select('K01_SUBID', 'SUB_gender', 'SUB_Age', 'Medication',
+                                   'Race', 'Ethnicity', 'qids_score', 'TEPS.Anticipatory',
+                                   'TEPS.Consummatory', 'shaps_score..new.',
+                                   'masq_ad_score', 'MAP.SR_motivation',
+                                   'PANAS.SF_PositiveAffect', 'PANAS.SF_NegativeAffect',
+                                   'STICSA', 'sticsa_cognitive', 'sticsa_somatic')
+
+# rename column
+names(assess)[names(assess) == "K01_SUBID"] <- "subj_ID"
+assess$subj_ID <- as.factor(assess$subj_ID)
+
+# df with roi rpe signal, covariates, and clinical measures
+full_df <- merge(df_covs, assess)
+```
+
+```{r feedback rpe dataframe}
+
+rpe_df <- roi %>% dplyr::select('subj_ID', 'group', 'roi', 'feedback_full_rpe')
+
+rpe_df_wide <- reshape(data = rpe_df, 
+                       idvar = c("subj_ID", "group"),
+                       v.names = c("feedback_full_rpe"),
+                       timevar = "roi",
+                       direction = "wide")
+```
+
+# Feedback analysis 
+dataframes: 
+1) roi, parametrically modulated beta weights across all subjects
+2) df_covs, rois with covariates (age/sex/medication status)
+3) roi_o_cov, rois with covariates and removal of outliers
+
+## Assessing for Group differences in RPE encoding across HC & MDD
+
+```{r rl_accumbens}
+
+roi_analysis(df = roi, roi = "rl_accumbens", contrast = "feedback_full_rpe", group = "group")
+
+nac <- roi %>% filter(roi=="rl_accumbens")
+  
+# calculating effect sizes
+wilcox_effsize(feedback_full_rpe ~ group, data = nac, paired = FALSE) 
+
+```
+
+```{r BLA}
+roi_analysis(df = roi, roi = "LB_amyg", contrast = "feedback_full_rpe", group = "group")
+
+```
+
+### Plots
+
+```{r RPE x ROI plots}
+# subset roi 
+unique_rois <- unique(roi$roi)
+
+# Generate plots for each unique region using lapply: apply a function over a list or a vector and return a list of results
+plots <- lapply(unique_rois, function(region) create_roiboxplot(data=roi, region))
+
+print(plots[[2]])
+print(plots)
+
+nac_rpe <- plots[[4]]
+bla_rpe <-plots[[5]]
+
+```
+
+# Assessing for relationships b/w RPE and symptoms
+
+## TEPS Anticipatory
+
+NAc
+```{r subgroup}
+ca_analysis(full_df, my_roi = "rl_accumbens", contrast = "feedback_full_rpe", 
+            scale = "TEPS.Anticipatory", group_col = "group")
+
+```
+
+```{r full group}
+ca_all_analysis(full_df, my_roi = "rl_accumbens", contrast = "feedback_full_rpe", 
+                scale = "TEPS.Anticipatory", group_col = "group") 
+
+# confidence interval
+nac <- full_df %>% filter(roi== "rl_accumbens")
+
+RVAideMemoire::spearman.ci(
+  nac$TEPS.Anticipatory,
+  nac$feedback_full_rpe,
+  nrep = 1000,
+  conf.level = 0.95
+)
+
+```
+
+BLA
+```{r subgroup}
+ca_analysis(full_df, my_roi = "LB_amyg", contrast = "feedback_full_rpe", 
+            scale = "TEPS.Anticipatory", group_col = "group")
+
+```
+
+```{r full group}
+ca_all_analysis(full_df, my_roi = "LB_amyg", contrast = "feedback_full_rpe", 
+            scale = "TEPS.Anticipatory", group_col = "group")
+
+```
+
+## TEPS Consummatory 
+
+NAc
+```{r subgroups}
+ca_analysis(full_df, my_roi = "rl_accumbens", contrast = "feedback_full_rpe", 
+            scale = "TEPS.Consummatory", group_col = "group")
+
+```
+
+```{r full group}
+ca_all_analysis(full_df, my_roi = "rl_accumbens", contrast = "feedback_full_rpe", 
+                scale = "TEPS.Consummatory", group_col = "group") 
+
+RVAideMemoire::spearman.ci(
+  nac$TEPS.Consummatory,
+  nac$feedback_full_rpe,
+  nrep = 1000,
+  conf.level = 0.95
+)
+
+```
+
+BLA
+```{r teps_c & LB_amyg}
+ca_analysis(full_df, my_roi = "LB_amyg", contrast = "feedback_full_rpe", 
+            scale = "TEPS.Consummatory", group_col = "group")
+
+```
+
+```{r}
+ca_all_analysis(full_df, my_roi = "LB_amyg", contrast = "feedback_full_rpe", 
+                scale = "TEPS.Consummatory", group_col = "group")
+
+```
+
+## STICSA
+```{r STICSA}
+sticsa <- full_df %>% dplyr::select(
+  subj_ID,
+  Medication,
+  group,
+  STICSA,
+  ) %>% distinct()
+
+```
+
+BLA
+```{r subgroup}
+ca_analysis(full_df, my_roi = "LB_amyg", contrast = "feedback_full_rpe", 
+            scale = "STICSA", group_col = "group")
+
+```
+
+```{r full group}
+ca_all_analysis(full_df, my_roi = "LB_amyg", contrast = "feedback_full_rpe", 
+                scale = "STICSA", group_col = "group")
+
+```
+
+```{r cognitive anxiety}
+# subgroup
+ca_analysis(full_df, my_roi = "LB_amyg", contrast = "feedback_full_rpe", 
+            scale = "sticsa_cognitive", group_col = "group") 
+
+# full group
+ca_all_analysis(full_df, my_roi = "LB_amyg", contrast = "feedback_full_rpe", 
+                scale = "sticsa_cognitive", group_col = "group") 
+
+```
+
+```{r somatic anxiety }
+# subgroup
+ca_analysis(full_df, my_roi = "LB_amyg", contrast = "feedback_full_rpe", 
+            scale = "sticsa_somatic", group_col = "group") 
+
+#full group
+ca_all_analysis(full_df, my_roi = "LB_amyg", contrast = "feedback_full_rpe", 
+                scale = "sticsa_somatic", group_col = "group") 
+
+```
+
+NAc
+```{full group}
+ca_all_analysis(full_df, my_roi = "rl_accumbens", contrast = "feedback_full_rpe", 
+                scale = "STICSA", group_col = "group")
+
+```
+
+```{r subgroup}
+ca_analysis(full_df, my_roi = "rl_accumbens", contrast = "feedback_full_rpe", 
+            scale = "STICSA", group_col = "group")
+
+```
+
+```{r cognitive anxiety}
+ca_analysis(full_df, my_roi = "rl_accumbens", contrast = "feedback_full_rpe", 
+            scale = "sticsa_cognitive", group_col = "group") 
+
+ca_all_analysis(full_df, my_roi = "rl_accumbens", contrast = "feedback_full_rpe", 
+                scale = "sticsa_cognitive", group_col = "group") 
+
+```
+
+```{r somatic anxiety }
+ca_analysis(full_df, my_roi = "rl_accumbens", contrast = "feedback_full_rpe", 
+            scale = "sticsa_somatic", group_col = "group") 
+
+ca_all_analysis(full_df, my_roi = "rl_accumbens", contrast = "feedback_full_rpe", 
+                scale = "sticsa_somatic", group_col = "group")
+
+```
+
+
+# FDR correction
+```{r NAc x TEPS}
+# Full RPE --
+# full group
+pvalues <- c(0.027, 0.0253)
+fdrs<-p.adjust(pvalues, method="fdr")
+print(fdrs) 
+
+# Gain RPE -- 
+# full group
+pvalues <- c(0.110, 0.077)
+fdrs<-p.adjust(pvalues, method="fdr")
+print(fdrs) # 0.11 0.11
+
+# MDD
+pvalues <- c(0.853, 0.714)
+fdrs<-p.adjust(pvalues, method="fdr")
+print(fdrs) # 0.853 0.853
+
+# HC
+pvalues <- c(0.157, 0.0116)
+fdrs<-p.adjust(pvalues, method="fdr")
+print(fdrs) # 0.11 0.11
+
+# Loss RPE --
+# full group
+pvalues <- c(0.462, 0.402)
+fdrs<-p.adjust(pvalues, method="fdr")
+print(fdrs) # 0.462 0.462
+
+# MDD
+pvalues <- c(0.139, 0.396)
+fdrs<-p.adjust(pvalues, method="fdr")
+print(fdrs) #0.278 0.396
+
+# HC
+pvalues <- c(0.462, 0.855)
+fdrs<-p.adjust(pvalues, method="fdr")
+print(fdrs) # 0.855 0.855
+
+
+```

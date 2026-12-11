@@ -1,0 +1,535 @@
+---
+title: "FC analysis"
+author: "Jackie Beltrán"
+date: "2024-05-08"
+output: html_document
+editor_options: 
+  chunk_output_type: console
+---
+
+# libraries
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+
+require(ggplot2)
+require(tidyr)
+require(dplyr)
+require(ggpubr)
+require(data.table)
+require(tidyr)
+require(patchwork)
+require(stringr)
+require(RVAideMemoire)
+```
+
+# Data
+```{r load data}
+getwd()
+
+roi <- read.csv('../../../../RL/data/roi/glm_1_roi.csv') # GLM1
+roi_2 <- read.csv('../../../../RL/data/roi/glm_2_roi.csv') # GLM2
+
+fc <- read.csv('../../../../RL/data/roi/FC_model_1_scaled.csv')
+
+rest_data <- read.csv('../../../../RL/data/roi/FC_rest_data.csv') %>% 
+             dplyr::select('subj_ID', 'rest_VTA_mni.lb_amyg',
+                           'rest_VTA_mni.vmPFC2',
+                           'rest_VTA_mni.rl_accumbens') %>% na.omit() 
+
+
+covs <- read.csv('../../../../RL/data/K01_tracking_covs.csv')
+
+pos_lr <- read.csv('../../3_results/stan/model2_pop/free_params/median_pos_LR.csv')
+neg_lr <- read.csv('../../3_results/stan/model2_pop/free_params/median_neg_LR.csv')
+
+```
+ 
+# Functions
+```{r corr subgroup}
+
+corr_test <- function(df, my_roi, group_col, lr_col, rpe_col) {
+  
+  # subset the df for the roi of interest
+  df_sub = df[df$roi == my_roi, c(group_col, lr_col, rpe_col)]
+  #print(colnames(df_sub))
+  
+  # HC
+  HC_normalcy_lr_test <- with(df_sub, shapiro.test(df_sub[[lr_col]][group == "HC"]))  
+  
+  qq_plot <- ggqqplot(df_sub[df_sub[[group_col]] == "HC", ][[lr_col]],
+                      ylab = paste(lr_col))
+  print(qq_plot)
+  
+  # HC rpe
+  HC_normalcy_rpe_test <- with(df_sub, shapiro.test(df_sub[[rpe_col]][group == "HC"]))
+  
+  qq_plot <- ggqqplot(df_sub[df_sub[[group_col]] == "HC", ][[rpe_col]],
+                      ylab = paste(rpe_col))
+  print(qq_plot)
+
+  # MDD
+  MDD_normalcy_lr_test <- with(df_sub, shapiro.test(df_sub[[lr_col]][group == "MDD"]))
+  
+  qq_plot <- ggqqplot(df_sub[df_sub[[group_col]] == "MDD", ][[lr_col]],
+                      ylab = paste(lr_col))
+  print(qq_plot)
+
+  # MDD rpe
+  MDD_normalcy_rpe_test <- with(df_sub, shapiro.test(df_sub[[rpe_col]][group == "MDD"]))
+  
+  qq_plot <- ggqqplot(df_sub[df_sub[[group_col]] == "MDD", ][[rpe_col]],
+                      ylab = paste(rpe_col))
+  print(qq_plot)
+
+  if (HC_normalcy_lr_test$p.value < 0.05 | HC_normalcy_rpe_test$p.value < 0.05)
+    {
+    print("Conducting HC non-parametric test...")
+    hc_pearson_result <- NULL
+    hc_spearman_result <- 
+      cor.test(df_sub[[lr_col]][df_sub[[group_col]] == "HC"],
+               df_sub[[rpe_col]][df_sub[[group_col]] == "HC"], method = "spearman")
+    }
+    
+  else {
+    print("Conducting HC pearson correlation test ...")
+    hc_spearman_result <- NULL
+    hc_pearson_result <- 
+      cor.test(df_sub[[lr_col]][df_sub[[group_col]] == "HC"],
+       df_sub[[rpe_col]][df_sub[[group_col]] == "HC"], method = "pearson")
+    }
+  
+  if (MDD_normalcy_lr_test$p.value < 0.05 | MDD_normalcy_rpe_test$p.value < 0.05)
+      {
+      print("Conducting MDD non-parametric test...")
+      mdd_pearson_result <- NULL
+      mdd_spearman_result <- 
+      cor.test(df_sub[[lr_col]][df_sub[[group_col]] == "MDD"],
+               df_sub[[rpe_col]][df_sub[[group_col]] == "MDD"], method = "spearman")
+
+  }
+    else {
+      print("Conducting MDD pearson correlation test ...")
+      mdd_spearman_result <- NULL
+      mdd_pearson_result <- 
+      cor.test(df_sub[[lr_col]][df_sub[[group_col]] == "MDD"],
+               df_sub[[rpe_col]][df_sub[[group_col]] == "MDD"], method = "pearson")
+
+    }
+  
+  plot <- ggscatter(df_sub, x = lr_col, y = rpe_col, 
+          color = "group", facet.by = "group",
+          add = "reg.line", conf.int = TRUE, 
+          cor.coef = TRUE, cor.method = "spearman",
+          palette = c('#B3B3B3', '#00BFFF'), 
+          xlab = paste(lr_col), ylab = paste(rpe_col), 
+          title = paste(my_roi))
+
+  
+    results <- list(
+    HC_normalcy_lr_test = HC_normalcy_lr_test,
+    HC_normalcy_rpe_test = HC_normalcy_rpe_test,
+    MDD_normalcy_lr_test = MDD_normalcy_lr_test,
+    MDD_normalcy_rpe_test = MDD_normalcy_rpe_test,
+    hc_pearson_result = hc_pearson_result,
+    hc_spearman_result = hc_spearman_result,
+    mdd_pearson_result = mdd_pearson_result,
+    mdd_spearman_result = mdd_spearman_result,
+    corr_plot = plot
+  )
+    
+    return(results)
+    
+  }
+
+```
+
+```{r corr full sample}
+ca_all_analysis <- function(df, my_roi, group_col, lr_col, rpe_col) {
+  
+  # subset the dataframe for the ROI and contrast of interest
+  df_sub = df[df$roi == my_roi, c(group_col, lr_col, rpe_col)]
+  
+  normalcy_lr_test <-
+    with(df_sub, shapiro.test(df_sub[[lr_col]]))
+  
+  # check qq plot
+  qq_plot <- ggqqplot(df_sub[[lr_col]], ylab = paste(lr_col))
+  print(qq_plot)
+
+  normalcy_rpe_test <- with(df_sub, shapiro.test(df_sub[[rpe_col]]))
+  
+  # check qq plot
+  qq_plot <- ggqqplot(df_sub[[rpe_col]], ylab = paste(rpe_col))
+  print(qq_plot)
+
+ 
+  if (normalcy_lr_test$p.value < 0.05 |
+      normalcy_rpe_test$p.value < 0.05) {
+    print("Conducting non-parametric test...")
+    spearman_result <-cor.test(df_sub[[lr_col]], df_sub[[rpe_col]], method = "spearman")
+    pearson_result <- NULL
+    
+  } else {
+    print("Conducting pearson correlation test...")
+    spearman_result <- NULL
+    pearson_result <- cor.test(df_sub[[lr_col]], df_sub[[rpe_col]], method = "pearson")
+  }
+  
+  corr_plot <- ggscatter(df_sub, x = rpe_col, y = lr_col, 
+        add = "reg.line", conf.int = TRUE,color = "group",
+        add.params = list(color = "black"),
+        cor.coef = TRUE, cor.method = "spearman",
+        palette = c('gray70', 'deepskyblue'),
+        xlab = paste(rpe_col), ylab = paste(lr_col), 
+        title = paste(my_roi))
+
+
+  results <- list(
+    normalcy_lr_test = normalcy_lr_test,
+    normalcy_scale_test = normalcy_rpe_test,
+    spearman_result = spearman_result,
+    pearson_result = pearson_result,
+    plot = corr_plot
+  )
+
+  return(results)
+}
+
+```
+
+```{r corr rest x rp}
+rest_x_rp_analysis <- function(df, rp_fc, rest_fc, group_col) {
+  
+  # conduct normalcy test of the data 
+  print("Normalcy of RP FC data: ")
+  normalcy_roi_1 <- with(df, shapiro.test(df[[rp_fc]]))
+  qq_plot <- ggqqplot(df[[rp_fc]], ylab = paste(rp_fc))
+  print(qq_plot)
+  
+  print("Normalcy of Resting FC data: ")
+  normalcy_roi_2 <- with(df, shapiro.test(df[[rest_fc]]))
+  qq_plot <- ggqqplot(df[[rest_fc]], ylab = paste(rest_fc))
+  print(qq_plot)
+
+  if (normalcy_roi_1$p.value < 0.05 |
+    normalcy_roi_2$p.value < 0.05) {
+  print("Conducting non-parametric test...")
+  spearman_result <-cor.test(df[[rp_fc]], df[[rest_fc]], method = "spearman")
+  pearson_result <- NULL
+  
+} else {
+  print("Conducting pearson correlation test...")
+  spearman_result <- NULL
+  pearson_result <- cor.test(df[[rp_fc]], df[[rest_fc]], method = "pearson")
+  }
+
+  
+  corr_plot <- ggscatter(df, x = rp_fc, y = rest_fc, 
+      add = "reg.line", conf.int = TRUE, color = "group",
+      add.params = list(color = "black"),
+      cor.coef = F, cor.method = "spearman",
+      palette = c('gray70', 'deepskyblue'),
+      xlab = paste(rp_fc), ylab = paste(rest_fc))
+  
+  
+  results <- list(
+  normalcy_roi_1 = normalcy_roi_1,
+  normalcy_roi_2 = normalcy_roi_2,
+  spearman_result = spearman_result,
+  pearson_result = pearson_result,
+  plot = corr_plot
+  )
+
+  return(results)
+}
+
+```
+
+# Preproc
+
+```{r assessments  df}
+covs_df <- covs %>% dplyr::select('K01_SUBID', 'SUB_gender', 'SUB_Age', 'Medication',
+                                   'Race', 'Ethnicity', 'TEPS.Anticipatory',
+                                   'TEPS.Consummatory', 'shaps_score..new.',
+                                   'STICSA', 'sticsa_cognitive', 'sticsa_somatic',
+                                  'PSS_score')
+
+# preproc to merge with fc roi data
+names(covs_df)[names(covs_df) == "K01_SUBID"] <- "subj_ID"
+covs_df$subj_ID <- as.factor(covs_df$subj_ID)
+
+```
+
+```{r learning rates}
+lrs <-
+  merge(pos_lr, neg_lr) %>% 
+  mutate(diff_LR = (median_pos_LR - median_neg_LR) / (median_pos_LR + median_neg_LR))
+
+lrs <- lrs %>% dplyr::rename(subj_ID = subj)
+
+```
+
+```{r create new dataframes}
+# merge rois rpes with learning rates for each subject
+lr_roi <- merge(roi, lrs) %>% dplyr::arrange(roi, subj_ID)
+lr_roi_2 <- merge(roi_2, lrs) # glm2
+
+# merge fc with lrs and full RPE
+lr_fc <- merge(fc, lrs) 
+lr_fc_rpe <- merge(lr_fc, roi) 
+
+# merge fc with lrs and gain/loss RPE
+lr_fc_rpe_2 <- merge(lr_fc, roi_2) 
+
+### merge task fc with rest data
+rp_rest <- merge(fc, rest_data, by = "subj_ID") %>% na.omit 
+
+# add covariates
+rp_rest_covs <- merge(rp_rest, covs_df)
+lr_fc_rpe_covs <- merge(lr_fc_rpe, covs_df) 
+lr_fc_rpe_covs_2 <- merge(lr_fc_rpe_2, covs_df)
+fc_covs <- merge(fc, covs_df)
+
+# check data structure
+lr_roi$group <- as.factor(lr_roi$group)
+
+lr_fc$group <- as.factor(lr_fc$group)
+lr_fc_rpe$group <- as.factor(lr_fc_rpe$group)
+
+str(rp_rest)
+rp_rest$group <- as.factor(rp_rest$group)
+```
+
+# Functional Connectivity Analysis
+
+## RPE x FC Analysis 
+- lr_fc_rpe dataframe for full RPE
+- lr_fc_rpe_2 dataframe for gain/loss RPE
+
+### subgroup analysis
+
+```{r vta mni rpe}
+
+corr_test(lr_fc_rpe, my_roi = "vta_mni", "group", "VTA_mni.rl_accumbens", "feedback_full_rpe") 
+
+corr_test(lr_fc_rpe,my_roi = "vta_mni", "group", "VTA_mni.vmPFC2", "feedback_full_rpe") 
+
+corr_test(lr_fc_rpe,my_roi = "vta_mni", "group","VTA_mni.lb_amyg","feedback_full_rpe") 
+```
+
+```{r bla rpe ##}
+corr_test(lr_fc_rpe, my_roi = "LB_amyg", "group", "VTA_mni.rl_accumbens", "feedback_full_rpe") 
+
+corr_test(lr_fc_rpe,my_roi = "LB_amyg", "group", "VTA_mni.vmPFC2", "feedback_full_rpe") 
+
+corr_test(lr_fc_rpe,my_roi = "LB_amyg", "group","VTA_mni.lb_amyg","feedback_full_rpe")
+```
+
+
+```{r vmpfc}
+corr_test(lr_fc_rpe, my_roi = "vmPFC2", "group", "VTA_mni.rl_accumbens",
+          "feedback_full_rpe") 
+
+corr_test(lr_fc_rpe,my_roi = "vmPFC2", "group", "VTA_mni.vmPFC2", "feedback_full_rpe")
+
+corr_test(lr_fc_rpe,my_roi = "vmPFC2", "group","VTA_mni.lb_amyg","feedback_full_rpe")
+```
+
+
+```{r ventral striatum}
+
+corr_test(lr_fc_rpe, my_roi = "rl_accumbens", "group", "VTA_mni.rl_accumbens",
+          "feedback_full_rpe")
+
+corr_test(lr_fc_rpe,my_roi = "rl_accumbens", "group", "VTA_mni.vmPFC2", "feedback_full_rpe") 
+
+corr_test(lr_fc_rpe,my_roi = "rl_accumbens", "group","VTA_mni.lb_amyg","feedback_full_rpe")
+
+```
+
+### whole group analysis
+```{r vta mni rpe}
+
+ca_all_analysis(lr_fc_rpe, my_roi = "vta_mni", "group","feedback_full_rpe","VTA_mni.rl_accumbens") 
+
+ca_all_analysis(lr_fc_rpe,my_roi = "vta_mni", "group", "feedback_full_rpe", "VTA_mni.vmPFC2") 
+
+ca_all_analysis(lr_fc_rpe,my_roi = "vta_mni", "group","feedback_full_rpe", "VTA_mni.lb_amyg") 
+```
+
+```{r bla rpe ##}
+ca_all_analysis(lr_fc_rpe, my_roi = "LB_amyg", "group","feedback_full_rpe","VTA_mni.rl_accumbens") 
+
+ca_all_analysis(lr_fc_rpe,my_roi = "LB_amyg", "group", "feedback_full_rpe", "VTA_mni.vmPFC2") 
+
+ca_all_analysis(lr_fc_rpe,my_roi = "LB_amyg", "group","feedback_full_rpe", "VTA_mni.lb_amyg") 
+```
+
+```{r gain rpe}
+ca_all_analysis(lr_fc_rpe_2 ,my_roi = "LB_amyg", "group", "fb_gain_rpe", "VTA_mni.vmPFC2") 
+
+```
+
+```{r vmpfc}
+ca_all_analysis(lr_fc_rpe, my_roi = "vmPFC2", "group","feedback_full_rpe", "VTA_mni.rl_accumbens") 
+
+ca_all_analysis(lr_fc_rpe, my_roi = "vmPFC2", "group", "feedback_full_rpe", "VTA_mni.vmPFC2") 
+
+ca_all_analysis(lr_fc_rpe,my_roi = "vmPFC2", "group", "feedback_full_rpe", "VTA_mni.lb_amyg") 
+```
+
+```{r ventral striatum}
+
+ca_all_analysis(lr_fc_rpe, my_roi="rl_accumbens","group", "feedback_full_rpe","VTA_mni.rl_accumbens") 
+
+ca_all_analysis(lr_fc_rpe,my_roi = "rl_accumbens", "group", "feedback_full_rpe", "VTA_mni.vmPFC2") 
+
+ca_all_analysis(lr_fc_rpe,my_roi = "rl_accumbens", "group","feedback_full_rpe", "VTA_mni.lb_amyg") 
+
+```
+
+```{r}
+nac <- lr_fc_rpe %>% filter(roi == "rl_accumbens")
+
+cor.test(nac$VTA_mni.vmPFC2, nac$feedback_full_rpe, method =
+           c("pearson")) 
+
+```
+
+```{r FDR correction for VTA-vmPFC}
+# whole group
+pvalues <- c(0.570, 0.011, 0.07, 0.626)
+fdrs<-p.adjust(pvalues, method="fdr")
+print(fdrs) 
+
+# MDD
+pvalues <- c(0.23, 0.416, 0.6097, 0.8698)
+fdrs<-p.adjust(pvalues, method="fdr")
+print(fdrs) 
+
+# HC
+pvalues <- c(1, 0.0062, 0.22, 0.781)
+fdrs<-p.adjust(pvalues, method="fdr")
+print(fdrs) 
+```
+
+```{r FDR correction for VTA-BLA}
+
+pvalues <- c(0.11, 0.34, 0.067, 0.81)
+fdrs<-p.adjust(pvalues, method="fdr")
+print(fdrs) 
+
+# MDD
+pvalues <- c(0.56, 0.67, 0.45, 0.102)
+fdrs<-p.adjust(pvalues, method="fdr")
+print(fdrs) 
+
+# HC
+pvalues <- c(0.088, 0.13, 0.11, 0.5)
+fdrs<-p.adjust(pvalues, method="fdr")
+print(fdrs) 
+
+```
+
+```{r FDR correction for VTA-NAc}
+
+pvalues <- c(0.47, 0.51, 0.14, 0.76)
+fdrs<-p.adjust(pvalues, method="fdr")
+print(fdrs) 
+
+# MDD
+pvalues <- c(0.3, 0.990, 0.53, 0.929)
+fdrs<-p.adjust(pvalues, method="fdr")
+print(fdrs) 
+
+# HC
+pvalues <- c(0.93, 0.67, 0.32, 0.33)
+fdrs<-p.adjust(pvalues, method="fdr")
+print(fdrs) 
+
+```
+
+## Resting state x task based FC
+Assessing the relationship between resting state and task-based functional connectivity
+
+```{r vta x nac}
+rest_x_rp_analysis(rp_rest, rp_fc = "VTA_mni.rl_accumbens", 
+                   rest_fc = "rest_VTA_mni.rl_accumbens", group_col = "group")
+
+RVAideMemoire::spearman.ci(rp_rest$VTA_mni.rl_accumbens,
+                           rp_rest$rest_VTA_mni.rl_accumbens,
+                           nrep = 1000, conf.level = 0.95)
+```
+
+```{r vta x bla}
+rest_x_rp_analysis(rp_rest, rp_fc = "VTA_mni.lb_amyg", 
+                   rest_fc = "rest_VTA_mni.lb_amyg", group_col = "group")
+
+
+RVAideMemoire::spearman.ci(rp_rest$VTA_mni.lb_amyg,
+                           rp_rest$rest_VTA_mni.lb_amyg,
+                           nrep = 1000, conf.level = 0.95)
+
+```
+
+```{r vta x vmpfc}
+rest_x_rp_analysis(rp_rest, rp_fc = "VTA_mni.vmPFC2", 
+                   rest_fc = "rest_VTA_mni.vmPFC2", group_col = "group")
+
+RVAideMemoire::spearman.ci(rp_rest$VTA_mni.vmPFC2,
+                           rp_rest$rest_VTA_mni.vmPFC2,
+                           nrep = 1000, conf.level = 0.95)
+```
+
+outlier detection
+```{r outlier detection}
+
+rp_rest_melt <-
+  reshape2::melt(rp_rest,
+                 id = c('subj_ID', 'group'),
+                 variable.name = "rp_rest_fc")
+
+
+roi_out_3 <- rp_rest_melt %>%
+  group_by(group, rp_rest_fc) %>%
+  mutate(
+    mean_value = mean(value),
+    sd_value = sd(value),
+    is_outlier = value > (mean_value + 3 * sd_value) |
+      value < (mean_value - 3 * sd_value)
+  )
+
+# Identify outliers 
+outliers_3 <- roi_out_3 %>% filter(is_outlier == T)
+print(outliers_3) 
+
+# remove outliers
+roi_o <-
+  anti_join(roi_out_3,
+            outliers_3,
+            by = c("subj_ID", "group", "rp_rest_fc", "value")) %>%
+  dplyr::select("subj_ID", "group", "rp_rest_fc", "value")
+```
+
+```{r}
+rp_rest_fc_o_w <- reshape2::dcast(roi_o, subj_ID + group ~ rp_rest_fc, value.var = "value")
+```
+
+repeat the analysis w/o outliers
+```{r vta x nac}
+rest_x_rp_analysis(rp_rest_fc_o_w, rp_fc = "VTA_mni.rl_accumbens", 
+                   rest_fc = "rest_VTA_mni.rl_accumbens", group_col = "group")
+
+```
+
+```{r vta x vmpfc}
+rest_x_rp_analysis(rp_rest_fc_o_w, rp_fc = "VTA_mni.vmPFC2", 
+                   rest_fc = "rest_VTA_mni.vmPFC2", group_col = "group")
+
+```
+
+```{r vta x bla}
+rest_x_rp_analysis(rp_rest_fc_o_w, rp_fc = "VTA_mni.lb_amyg", 
+                   rest_fc = "rest_VTA_mni.lb_amyg", group_col = "group")
+
+```
